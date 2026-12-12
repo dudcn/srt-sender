@@ -1,0 +1,12 @@
+build/
+.gradle/
+.kotlin/
+local.properties
+*.apk
+*.exe
+*.jks
+*.keystore
+__pycache__/
+수신기/ffmpeg*
+# 내부 서버에 올리는 도구
+도구/업데이트올리기.*
