@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFrame, QGrid
                                QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget,
                                QMenu, QScrollArea, QSystemTrayIcon)
 
-VER = "1.1.0"
+VER = "1.1.2"
 KEEP, ACK, REG1, REG2, REG3, ERR, NGP = 0x9000, 0x9100, 0x9200, 0x9201, 0x9202, 0x9210, 0x9211
 ID_LEN, MAX_GROUPS, MAX_CONNS = 256, 200, 8
 INFO = 0x9F10            # 우리 폰 앱이 보내는 회선 이름·감도
@@ -398,8 +398,10 @@ class Win(QWidget):
         self.mode.currentIndexChanged.connect(self.mode_changed); L.addWidget(self.mode)
         L.addWidget(self.lab('휴대폰이 접속할 포트 (UDP)'))
         self.port = QSpinBox(); self.port.setRange(1024, 65535); self.port.setValue(5000); L.addWidget(self.port)
-        L.addWidget(self.lab('OBS 로 넘길 곳'))
-        self.target = QLineEdit('127.0.0.1:9000'); L.addWidget(self.target)
+        L.addWidget(self.lab('OBS · vMix 로 넘길 곳'))
+        self.target = QLineEdit('127.0.0.1:9000'); self.target.setPlaceholderText('127.0.0.1:9000')
+        r0 = QHBoxLayout(); b0 = QPushButton('기본값'); b0.clicked.connect(self.reset_target)
+        r0.addWidget(self.target, 1); r0.addWidget(b0); L.addLayout(r0)
         self.btn = QPushButton('수신 시작'); self.btn.setObjectName('go'); self.btn.clicked.connect(self.toggle); L.addWidget(self.btn)
         L.addSpacing(8)
         L.addWidget(self.lab('휴대폰에 넣을 주소'))
@@ -412,6 +414,10 @@ class Win(QWidget):
         self.obs = QLabel(''); self.obs.setWordWrap(True); self.obs.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.obs.setStyleSheet(f'color:{TXT};font-size:11.5px'); L.addWidget(self.obs)
         b4 = QPushButton('OBS 주소 복사'); b4.clicked.connect(self.copy_obs); L.addWidget(b4)
+        L.addSpacing(8)
+        L.addWidget(self.lab('vMix 입력 (Add Input → Stream / SRT)'))
+        self.vmix = QLabel(''); self.vmix.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.vmix.setStyleSheet(f'color:{TXT};font-size:11.5px'); L.addWidget(self.vmix)
         L.addStretch(1)
         sc = QScrollArea(); sc.setWidget(left); sc.setWidgetResizable(True); sc.setFixedWidth(310); sc.setFrameShape(QFrame.NoFrame)
         sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff); root.addWidget(sc)
@@ -451,7 +457,7 @@ class Win(QWidget):
     # ---- 설정 기억 ----
     def load_ui(self):
         c = self.cfg
-        self.mode.setCurrentIndex(c.get('mode', 0)); self.port.setValue(c.get('port', 5000)); self.target.setText(c.get('target', '127.0.0.1:9000'))
+        self.mode.setCurrentIndex(c.get('mode', 0)); self.port.setValue(c.get('port', 5000)); self.target.setText(c.get('target') or '127.0.0.1:9000')
         self.sound.setChecked(c.get('sound', True)); self.tray_on.setChecked(c.get('tray', False)); self.rec_on.setChecked(c.get('record', True))
         self.auto.setChecked(c.get('auto', False))
         self.loaded = True
@@ -575,6 +581,11 @@ class Win(QWidget):
         self.addr.setText('\n'.join(lines))
         host, _, tp = self.target.text().strip().rpartition(':')
         self.obs.setText(f'srt://127.0.0.1:{tp or "9000"}?mode=listener&latency=2000000')
+        self.vmix.setText(f'Stream Type: SRT (Listener)\nPort: {tp or "9000"}  ·  Latency: 2000')
+
+    def reset_target(self):
+        self.target.setText('127.0.0.1:9000'); self.save_ui(); self.refresh_text()
+        if self.core is not None: self.toggle(); self.toggle()   # 받는 중이면 새 주소로 다시 시작
 
     def parse_target(self):
         host, _, p = self.target.text().strip().rpartition(':')
