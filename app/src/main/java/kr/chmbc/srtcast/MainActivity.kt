@@ -31,30 +31,36 @@ class MainActivity : AppCompatActivity(), Engine.Ui {
     private lateinit var engine: Engine
     private lateinit var store: PresetStore
     private lateinit var sheet: SettingsSheet
-    private lateinit var go: GoButton
+    private lateinit var go: RecButton
     private lateinit var surfaceView: SurfaceView
-    private lateinit var stDot: View
-    private lateinit var stText: TextView
     private lateinit var timer: TextView
-    private lateinit var srcInfo: TextView
     private lateinit var warn: TextView
-    private lateinit var meter: MeterView
-    private lateinit var presetName: TextView
-    private lateinit var vBr: TextView; private lateinit var vRtt: TextView
-    private lateinit var vLoss: TextView; private lateinit var vRe: TextView
-    private lateinit var lLoss: TextView
-    private lateinit var spark: SparkView
-    private lateinit var sparkNote: TextView
-    private lateinit var recTxt: TextView; private lateinit var tempTxt: TextView; private lateinit var battTxt: TextView
+    private lateinit var meter: HMeter
     private lateinit var toastView: TextView
     private lateinit var outsTxt: TextView
-    private lateinit var camBtn: TextView
-    private lateinit var lensRow: LinearLayout
-    private var camBar: CamBar? = null
+    private lateinit var liveHead: TextView; private lateinit var liveTime: TextView
+    private lateinit var liveTo: TextView; private lateinit var liveBr: TextView; private lateinit var liveNet: TextView
+    private lateinit var recLeft: TextView; private lateinit var recNote: TextView; private lateinit var battTxt: TextView; private lateinit var freeTxt: TextView
+    private lateinit var freeBar: android.widget.ProgressBar
+    private lateinit var badgeRes: TextView; private lateinit var badgeCodec: TextView
+    private lateinit var pLens: ParamChip; private lateinit var pFps: ParamChip; private lateinit var pSh: ParamChip
+    private lateinit var pFo: ParamChip; private lateinit var pIso: ParamChip; private lateinit var pWb: ParamChip
+    private lateinit var focusIc: IconView; private lateinit var evIc: IconView; private lateinit var lensIc: IconView
+    private lateinit var frameIc: IconView; private lateinit var zebraIc: IconView
+    private val navItems = ArrayList<Pair<IconView, TextView>>()
+    private val navBoxes = ArrayList<View>()
     private var monBar: MonBar? = null
+    /** 휴대폰 카메라일 때만 쓰는 것들 (캡처 장치 모드에서는 숨김) */
+    private val camOnly = ArrayList<View>()
+    /** 오른쪽에 열린 판: null · "ISO" "SH" "WB" "FO" "EV" "FPS" · "LENS" · "MON" */
+    private var panel: String? = null
+    private lateinit var rulerBox: LinearLayout
+    private lateinit var ruler: VRuler
+    private lateinit var autoBtn: TextView
+    private lateinit var lensBox: android.widget.ScrollView
+    private lateinit var lensList: LinearLayout
     private lateinit var mon: MonState
     private lateinit var monView: MonView
-    private lateinit var monBtn: TextView
     private lateinit var leftBox: FrameLayout
     private val h = Handler(Looper.getMainLooper())
     private var ready = false
@@ -81,8 +87,7 @@ class MainActivity : AppCompatActivity(), Engine.Ui {
             override fun handleOnBackPressed() {
                 when {
                     sheet.isOpen -> sheet.close()
-                    camBar?.visibility == View.VISIBLE -> closeCamBar()
-                    monBar?.visibility == View.VISIBLE -> closeMonBar()
+                    panel != null -> showPanel(null)
                     engine.isLive -> say("송출 중 · 단추를 길게 눌러 끝내기")
                     else -> finish()
                 }
@@ -94,16 +99,16 @@ class MainActivity : AppCompatActivity(), Engine.Ui {
         askPermissions()
     }
 
-    // ---------- 화면 (시안 A: 왼쪽 화면 + 오른쪽 계기판) ----------
+    // ---------- 화면 (1번: 위 수치 · 오른쪽 도구와 송출 단추 · 탭 줄 · 아래 카드 4개) ----------
     private fun build(): View {
-        val root = FrameLayout(this).apply { setBackgroundColor(C.BG) }
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val row = LinearLayout(this)
         root.addView(row, FrameLayout.LayoutParams(MP, MP))
 
-        // 왼쪽: 미리 보기
-        val left = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        // 영상 자리
+        val stage = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         surfaceView = SurfaceView(this)
-        left.addView(surfaceView, FrameLayout.LayoutParams(MP, MP))
+        stage.addView(surfaceView, FrameLayout.LayoutParams(MP, MP))
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {}
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, hh: Int) { if (ready) engine.attachPreview(holder.surface, w, hh) }
@@ -111,110 +116,184 @@ class MainActivity : AppCompatActivity(), Engine.Ui {
         })
         mon = MonState(this)
         monView = MonView(this, mon, surfaceView) { store.preset.width.toFloat() / store.preset.height.coerceAtLeast(1) }
-        left.addView(monView, FrameLayout.LayoutParams(MP, MP))
+        stage.addView(monView, FrameLayout.LayoutParams(MP, MP))
         applyMonView()
+        stage.setOnClickListener { showPanel(null) }
+
+        stage.addView(View(this).apply {
+            background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x99000000.toInt(), 0))
+        }, FrameLayout.LayoutParams(MP, dp(64), Gravity.TOP))
+        // 위 줄: 수치 · 시간 · 화질 (시간은 늘 가운데)
+        camOnly.clear()
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val topL = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val pill = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; background = round(0x99000000.toInt(), fdp(8)); setPadding(dp(9), dp(5), dp(10), dp(5))
+        val topR = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.END }
+        fun space(to: LinearLayout) = View(this).also { to.addView(it, lp(0, 1, 1f)) }
+        pLens = ParamChip(this, "렌즈") { camTap("LENS") }
+        pFps = ParamChip(this, "FPS") { togglePanel("FPS") }
+        pSh = ParamChip(this, "셔터") { camTap("SH") }
+        pFo = ParamChip(this, "초점") { camTap("FO") }
+        pIso = ParamChip(this, "ISO") { camTap("ISO") }
+        pWb = ParamChip(this, "색온도") { camTap("WB") }
+        timer = text("00:00:00", 22f, Color.WHITE, F.bold).apply { fontFeatureSettings = "tnum"; setShadowLayer(fdp(2), 0f, 0f, 0x99000000.toInt()) }
+        listOf(pLens, pFps, pSh, pFo).forEach { chip ->
+            topL.addView(chip); val sp = space(topL)
+            if (chip !== pFps) { camOnly.add(chip); camOnly.add(sp) }
         }
-        stDot = View(this).apply { background = round(C.SUB, fdp(4)) }
-        stText = text("대기", 12.5f, C.TXT, F.semi)
-        pill.addView(stDot, lp(dp(8), dp(8)).apply { rightMargin = dp(6) }); pill.addView(stText)
-        timer = text("00:00:00", 12.5f, C.TXT, F.semi).apply {
-            background = round(0x99000000.toInt(), fdp(8)); setPadding(dp(9), dp(5), dp(9), dp(5)); fontFeatureSettings = "tnum"
-        }
-        topL.addView(pill); topL.addView(timer, lp(WC, WC).apply { leftMargin = dp(6) })
-        left.addView(topL, FrameLayout.LayoutParams(WC, WC, Gravity.TOP or Gravity.START).apply { setMargins(dp(14), dp(12), 0, 0) })
-        srcInfo = text("", 12f, C.TXT, F.semi).apply { background = round(0x99000000.toInt(), fdp(8)); setPadding(dp(9), dp(5), dp(9), dp(5)) }
-        left.addView(srcInfo, FrameLayout.LayoutParams(WC, WC, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(12), dp(14), 0) })
+        listOf(pIso, pWb).forEach { chip -> camOnly.add(space(topR)); topR.addView(chip); camOnly.add(chip) }
+        space(topR)
+        top.addView(topL, lp(0, WC, 1f)); top.addView(timer); top.addView(topR, lp(0, WC, 1f))
+        val badge = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = round(0x66000000, fdp(7)); setPadding(dp(1), dp(4), dp(1), dp(4)) }
+        badgeRes = text("", 12f, Color.WHITE, F.bold).apply { gravity = Gravity.CENTER }
+        badgeCodec = text("", 8.5f, 0xFFC9CCD3.toInt(), F.semi).apply { gravity = Gravity.CENTER }
+        badge.addView(badgeRes, lp(MP, WC)); badge.addView(badgeCodec, lp(MP, WC).apply { topMargin = dp(1) })
+        badge.setOnClickListener { openSheet(1) }
+        topR.addView(badge, lp(dp(40), WC))
+        stage.addView(top, FrameLayout.LayoutParams(MP, WC, Gravity.TOP).apply { setMargins(dp(6), dp(8), dp(10), 0) })
+
         warn = text("", 15f, C.TXT, F.semi).apply {
-            gravity = Gravity.CENTER; background = round(0xCC141A2C.toInt(), fdp(12)); setPadding(dp(18), dp(12), dp(18), dp(12)); visibility = View.GONE
+            gravity = Gravity.CENTER; background = round(0xCC17181A.toInt(), fdp(12)); setPadding(dp(18), dp(12), dp(18), dp(12)); visibility = View.GONE
         }
-        left.addView(warn, FrameLayout.LayoutParams(WC, WC, Gravity.CENTER))
-        meter = MeterView(this)
-        val mBox = FrameLayout(this).apply { background = round(0x99000000.toInt(), fdp(8)); setPadding(dp(6), dp(6), dp(6), dp(6)); addView(meter, FrameLayout.LayoutParams(dp(15), dp(70))) }
-        left.addView(mBox, FrameLayout.LayoutParams(WC, WC, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(14), 0, 0, dp(14)) })
+        stage.addView(warn, FrameLayout.LayoutParams(WC, WC, Gravity.CENTER))
+
+        // 아래 카드 4개
+        val cards = LinearLayout(this)
+        fun add(v: View, weight: Float) = cards.addView(v, lp(0, MP, weight).apply { leftMargin = dp(3); rightMargin = dp(3) })
+
+        val c1 = card()
+        c1.addView(cardTitle("밝기"))
+        val histView = HistView(this)
+        c1.addView(histView, lp(MP, 0, 1f).apply { topMargin = dp(5) })
+        monView.onHist = { histView.set(it) }
+        c1.setOnClickListener { togglePanel("MON") }
+        add(c1, 0.9f)
+
+        val c2 = card()
+        val l1 = LinearLayout(this).apply { gravity = Gravity.BOTTOM }
+        recLeft = text("", 14f, Color.WHITE, F.bold).apply { fontFeatureSettings = "tnum" }
+        recNote = text("", 9.5f, C.SUB, F.semi)
+        c2.addView(recNote)
+        l1.addView(recLeft)
+        c2.addView(l1, lp(MP, WC).apply { topMargin = dp(4) })
+        freeBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; progressTintList = android.content.res.ColorStateList.valueOf(C.ACC); progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x44FFFFFF)
+        }
+        c2.addView(freeBar, lp(MP, dp(3)).apply { topMargin = dp(4) })
+        val l3 = LinearLayout(this)
+        battTxt = text("", 10f, C.TXT, F.semi); freeTxt = text("", 10f, C.TXT, F.semi)
+        l3.addView(battTxt, lp(0, WC, 1f)); l3.addView(freeTxt)
+        c2.addView(l3, lp(MP, WC).apply { topMargin = dp(3) })
+        c2.setOnClickListener { openSheet(3) }
+        add(c2, 1.1f)
+
+        val c3 = card()
+        val s1 = LinearLayout(this)
+        liveHead = text("● 대기", 9.5f, C.SUB, F.bold); liveTime = text("00:00:00", 9.5f, C.SUB, F.semi).apply { fontFeatureSettings = "tnum" }
+        s1.addView(liveHead, lp(0, WC, 1f)); s1.addView(liveTime)
+        val s2 = LinearLayout(this)
+        liveTo = text("", 12f, C.TXT, F.bold).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END }
+        liveBr = text("", 10.5f, C.TXT, F.semi).apply { fontFeatureSettings = "tnum" }
+        s2.addView(liveTo, lp(0, WC, 1f)); s2.addView(liveBr, lp(WC, WC).apply { leftMargin = dp(6) })
+        liveNet = text("", 10f, C.SUB, F.semi).apply { isSingleLine = true; fontFeatureSettings = "tnum" }
+        c3.addView(s1); c3.addView(s2, lp(MP, WC).apply { topMargin = dp(5) }); c3.addView(liveNet, lp(MP, WC).apply { topMargin = dp(5) })
+        c3.setOnClickListener { openSheet(0) }
+        add(c3, 1.35f)
+
+        val c4 = card()
+        c4.addView(cardTitle("소리"))
+        meter = HMeter(this)
+        c4.addView(meter, lp(MP, 0, 1f).apply { topMargin = dp(5) })
+        c4.setOnClickListener { openSheet(2) }
+        add(c4, 1.15f)
+        stage.addView(cards, FrameLayout.LayoutParams(MP, dp(66), Gravity.BOTTOM).apply { setMargins(dp(5), 0, dp(5), dp(8)) })
+
+        outsTxt = text("", 11f, C.TXT, F.semi).apply { visibility = View.GONE; background = round(0x99000000.toInt(), fdp(8)); setPadding(dp(9), dp(5), dp(9), dp(5)) }
+        stage.addView(outsTxt, FrameLayout.LayoutParams(WC, WC, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(8), 0, 0, dp(78)) })
+
+        // 오른쪽에 뜨는 판: 눈금자 · 렌즈 (모니터 도구는 처음 열 때 만듦)
+        rulerBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE; isClickable = true }
+        autoBtn = text("자동", 12f, Color.WHITE, F.bold).apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(9), 0, dp(9))
+            setOnClickListener { rulerAuto() }
+        }
+        ruler = VRuler(this)
+        ruler.onPick = { v -> rulerPick(v) }
+        rulerBox.addView(autoBtn, lp(MP, WC)); rulerBox.addView(ruler, lp(MP, 0, 1f))
+        stage.addView(rulerBox, sidePanelLp(78))
+        lensList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(5), dp(5), dp(5), dp(1)) }
+        lensBox = android.widget.ScrollView(this).apply { isVerticalScrollBarEnabled = false; background = round(0xD9000000.toInt(), fdp(10)); visibility = View.GONE; addView(lensList) }
+        stage.addView(lensBox, sidePanelLp(96))
+
         toastView = text("", 13f, C.TXT, F.semi).apply {
-            background = round(0xEE1D2540.toInt(), fdp(10)); setPadding(dp(14), dp(9), dp(14), dp(9)); alpha = 0f
+            background = round(0xEE26272B.toInt(), fdp(10)); setPadding(dp(14), dp(9), dp(14), dp(9)); alpha = 0f
         }
-        left.addView(toastView, FrameLayout.LayoutParams(WC, WC, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(52) })
-        // 카메라 세부 설정 (휴대폰 카메라일 때만)
-        camBtn = text("카메라 설정", 12.5f, C.TXT, F.semi).apply {
-            background = round(0x99000000.toInt(), fdp(8)); setPadding(dp(11), dp(7), dp(11), dp(7))
-            setOnClickListener { openCamBar() }
+        stage.addView(toastView, FrameLayout.LayoutParams(WC, WC, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(58) })
+        leftBox = stage
+        row.addView(stage, lp(0, MP, 1f))
+
+        // 도구 줄 + 송출 단추
+        val tools = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dp(8), 0, dp(8)) }
+        fun tool(v: View) {
+            val cell = FrameLayout(this)
+            cell.addView(v, FrameLayout.LayoutParams(dp(44), dp(28), Gravity.CENTER))
+            tools.addView(cell, lp(MP, 0, 1f))
+            if (v !== frameIc && v !== zebraIc) camOnly.add(cell)
         }
-        left.addView(camBtn, FrameLayout.LayoutParams(WC, WC, Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, dp(14), dp(14)) })
-        lensRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; background = round(0x99000000.toInt(), fdp(18)); setPadding(dp(3), dp(3), dp(3), dp(3)); visibility = View.GONE }
-        left.addView(lensRow, FrameLayout.LayoutParams(WC, WC, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12) })
-        monBtn = text("Monitor", 12.5f, C.TXT, F.semi).apply {
-            background = round(0x99000000.toInt(), fdp(8)); setPadding(dp(11), dp(7), dp(11), dp(7))
-            setOnClickListener { openMonBar() }
+        frameIc = IconView(this, "frame").apply { contentDescription = "모니터 도구"; setOnClickListener { togglePanel("MON") } }
+        focusIc = IconView(this, "focus").apply { contentDescription = "자동 초점"; setOnClickListener { focusAuto() } }
+        evIc = IconView(this, "ev").apply { contentDescription = "밝기"; setOnClickListener { camTap("EV") } }
+        lensIc = IconView(this, "lens").apply { contentDescription = "렌즈"; setOnClickListener { camTap("LENS") } }
+        zebraIc = IconView(this, "zebra").apply {
+            contentDescription = "제브라"
+            setOnClickListener { mon.zebra = (mon.zebra + 1) % 5; mon.save(); monBar?.refresh(); say("제브라 " + listOf("끔", "70%", "90%", "100%", "70 + 100")[mon.zebra]) }
         }
-        left.addView(monBtn, FrameLayout.LayoutParams(WC, WC, Gravity.TOP or Gravity.END).apply { setMargins(0, dp(46), dp(14), 0) })
-        leftBox = left
+        val flipIc = IconView(this, "flip").apply { contentDescription = "앞뒤 카메라"; setOnClickListener { if (camOk()) { engine.camCtl.flip(); h.postDelayed({ refreshParams() }, 900) } } }
+        go = RecButton(this, onStart = { startLive() }, onStop = { engine.stop() }, onTapLive = { say("길게 눌러 끝내기") })
+        tool(frameIc); tool(focusIc); tool(evIc)
+        tools.addView(go, lp(dp(62), dp(62)).apply { topMargin = dp(4); bottomMargin = dp(4) })
+        tool(lensIc); tool(zebraIc); tool(flipIc)
+        row.addView(tools, lp(dp(76), MP))
+
+        // 탭 줄
+        val nav = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setBackgroundColor(Color.BLACK) }
+        navItems.clear(); navBoxes.clear()
+        listOf(Triple("cam", "카메라", -2), Triple("send", "보낼 곳", 0), Triple("media", "녹화", 3), Triple("gear", "설정", 1)).forEach { (kind, name, g) ->
+            val cell = FrameLayout(this)
+            val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(6)) }
+            val ic = IconView(this, kind)
+            val t = text(name, 10f, Color.WHITE, F.bold).apply { gravity = Gravity.CENTER }
+            box.addView(ic, lp(dp(24), dp(24))); box.addView(t, lp(WC, WC).apply { topMargin = dp(3) })
+            box.setOnClickListener { if (g == -2) sheet.close() else openSheet(g) }
+            cell.addView(box, FrameLayout.LayoutParams(dp(58), WC, Gravity.CENTER))
+            nav.addView(cell, lp(MP, 0, 1f))
+            navItems.add(ic to t); navBoxes.add(box)
+        }
+        row.addView(nav, lp(dp(66), MP))
+        navLook(0)
+
+        sheet = SettingsSheet(this, store, { engine.isLive }, { engine.changeBitrateLive(it) }, ::pickLogo, ::scanQr, { checkUpdate(true) },
+            { navLook(tabOf(it)) }) { navLook(0); afterSettings() }
+        root.addView(sheet, FrameLayout.LayoutParams(MP, MP).apply { rightMargin = dp(66) })
+
         // 카메라 구멍 · 둥근 모서리에 글자가 잘리지 않게 안전 영역만큼 띄움
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { _, ins ->
             val cut = ins.getInsets(WindowInsetsCompat.Type.displayCutout())
-            val top = ins.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars()).top
-            val bot = ins.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()).bottom
-            left.setPadding(cut.left, maxOf(top, cut.top), 0, maxOf(bot, cut.bottom))
+            root.setPadding(cut.left, cut.top, cut.right, cut.bottom)
             ins
         }
-        row.addView(left, lp(0, MP, 1f))
-
-        // 오른쪽: 계기판
-        val right = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(C.PANEL); setPadding(dp(14), dp(14), dp(14), dp(14)) }
-        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        presetName = text("", 14f, C.TXT, F.bold).apply { isSingleLine = true; ellipsize = android.text.TextUtils.TruncateAt.END }
-        head.addView(presetName, lp(0, WC, 1f))
-        head.addView(text("설정", 12.5f, C.TXT, F.semi).apply {
-            gravity = Gravity.CENTER; background = round(0xFF232B45.toInt(), fdp(9)); setPadding(dp(11), dp(7), dp(11), dp(7))
-            setOnClickListener { sheet.open() }
-        })
-        right.addView(head)
-
-        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        fun card(label: String, unit: String): Pair<View, Pair<TextView, TextView>> {
-            val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = round(C.PANEL2, fdp(10)); setPadding(dp(9), dp(7), dp(9), dp(8)) }
-            val l = text(label, 11f, C.SUB)
-            val v = text("—", 19f, C.TXT, F.bold).apply { fontFeatureSettings = "tnum" }
-            val r = LinearLayout(this).apply { gravity = Gravity.BOTTOM }
-            r.addView(v); r.addView(text(" $unit", 11f, C.SUB))
-            c.addView(l); c.addView(r, lp(WC, WC).apply { topMargin = dp(3) })
-            return c to (v to l)
-        }
-        val (c1, a) = card("보내는 양", "Mbps"); vBr = a.first
-        val (c2, b) = card("왕복 시간", "ms"); vRtt = b.first
-        val (c3, cc) = card("손실", "개"); vLoss = cc.first; lLoss = cc.second
-        val (c4, d) = card("다시 연결", "회"); vRe = d.first
-        listOf(c1 to c2, c3 to c4).forEachIndexed { i, (x, y) ->
-            val r = LinearLayout(this)
-            r.addView(x, lp(0, WC, 1f).apply { rightMargin = dp(3) }); r.addView(y, lp(0, WC, 1f).apply { leftMargin = dp(3) })
-            grid.addView(r, lp(MP, WC).apply { topMargin = if (i == 0) 0 else dp(6) })
-        }
-        right.addView(grid, lp(MP, WC).apply { topMargin = dp(10) })
-
-        val sp = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = round(C.PANEL2, fdp(10)); setPadding(dp(9), dp(7), dp(9), dp(7)) }
-        sparkNote = text("비트레이트 60초", 11f, C.SUB)
-        spark = SparkView(this)
-        sp.addView(sparkNote); sp.addView(spark, lp(MP, 0, 1f).apply { topMargin = dp(4) })
-        right.addView(sp, lp(MP, 0, 1f).apply { topMargin = dp(8) })
-        outsTxt = text("", 11.5f, C.SUB, F.semi).apply { visibility = View.GONE }
-        right.addView(outsTxt, lp(MP, WC).apply { topMargin = dp(6) })
-
-        val info = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        recTxt = text("● 녹화", 11.5f, C.SUB, F.semi)
-        tempTxt = text("", 11.5f, C.SUB); battTxt = text("", 11.5f, C.SUB)
-        info.addView(recTxt, lp(0, WC, 1f)); info.addView(tempTxt); info.addView(battTxt, lp(WC, WC).apply { leftMargin = dp(10) })
-        right.addView(info, lp(MP, WC).apply { topMargin = dp(8) })
-
-        go = GoButton(this, onStart = { startLive() }, onStop = { engine.stop() }, onTapLive = { say("길게 눌러 끝내기") })
-        right.addView(go, lp(MP, dp(54)).apply { topMargin = dp(10) })
-        row.addView(right, lp(dp(250), MP))
-
-        sheet = SettingsSheet(this, store, { engine.isLive }, { engine.changeBitrateLive(it) }, ::pickLogo, ::scanQr, { checkUpdate(true) }) { afterSettings() }
-        root.addView(sheet, FrameLayout.LayoutParams(MP, MP))
         return root
+    }
+
+    private fun sidePanelLp(w: Int) = FrameLayout.LayoutParams(dp(w), MP, Gravity.END).apply { setMargins(0, dp(52), dp(5), dp(78)) }
+
+    private fun openSheet(g: Int) {
+        showPanel(null)
+        sheet.open(g); navLook(tabOf(g))
+    }
+    private fun tabOf(g: Int) = when (g) { 0 -> 1; 3 -> 2; else -> 3 }
+    private fun navLook(sel: Int) = navItems.forEachIndexed { i, (ic, t) ->
+        ic.on = i == sel; t.setTextColor(if (i == sel) C.ACC else C.SUB)
+        navBoxes[i].background = if (i == sel) round(0xFF17181A.toInt(), fdp(10)) else null
     }
 
     /** 확대 · 디스퀴즈(세로를 줄여 가로 비율 맞춤) · 좌우/상하 반전 */
@@ -225,25 +304,130 @@ class MainActivity : AppCompatActivity(), Engine.Ui {
         monView.invalidate()
     }
 
-    private fun openMonBar() {
-        if (monBar == null) {
-            monBar = MonBar(this, mon, { applyMonView() }) { closeMonBar() }
-            leftBox.addView(monBar, FrameLayout.LayoutParams(MP, WC, Gravity.BOTTOM).apply { setMargins(dp(52), 0, dp(10), dp(10)) })
-        }
-        closeCamBar()
-        monBar?.refresh(); monBar?.visibility = View.VISIBLE; camBtn.visibility = View.GONE; monBtn.visibility = View.GONE
-    }
-    private fun closeMonBar() { monBar?.visibility = View.GONE; monBtn.visibility = View.VISIBLE; updateSrc() }
+    // ---------- 오른쪽 판 ----------
+    private val camOn get() = store.preset.source == "CAM"
+    private fun camOk(): Boolean { if (!camOn) say("휴대폰 카메라일 때만 돼요 · 설정 > 영상"); return camOn }
 
-    private fun openCamBar() {
-        closeMonBar()
-        if (camBar == null) {
-            camBar = CamBar(this, engine.camCtl, ::say) { closeCamBar() }
-            leftBox.addView(camBar, FrameLayout.LayoutParams(MP, WC, Gravity.BOTTOM).apply { setMargins(dp(52), 0, dp(10), dp(10)) })
-        }
-        engine.camCtl.readCaps(); camBar?.refresh()
-        camBar?.visibility = View.VISIBLE; camBtn.visibility = View.GONE
+    private fun keyOf(p: String) = when (p) { "ISO" -> CamCtl.K.ISO; "SH" -> CamCtl.K.SH; "WB" -> CamCtl.K.WB; "FO" -> CamCtl.K.FO; "EV" -> CamCtl.K.EV; else -> null }
+
+    private fun camTap(p: String) {
+        if (!camOk()) return
+        engine.camCtl.readCaps()
+        val k = keyOf(p)
+        if (k != null && !engine.camCtl.can(k)) { say("이 카메라는 ${k.label} 직접 조절이 안 돼요"); return }
+        togglePanel(p)
     }
+
+    private fun togglePanel(p: String) = showPanel(if (panel == p) null else p)
+
+    private fun showPanel(p: String?) {
+        panel = p
+        rulerBox.visibility = if (p != null && (p == "FPS" || keyOf(p) != null)) View.VISIBLE else View.GONE
+        lensBox.visibility = if (p == "LENS") View.VISIBLE else View.GONE
+        if (p == "MON" && monBar == null) {
+            monBar = MonBar(this, mon, { applyMonView() }) { showPanel(null) }
+            // 16개가 한눈에 보이게 아래 카드 자리까지 씀
+            leftBox.addView(monBar, FrameLayout.LayoutParams(dp(178), MP, Gravity.END).apply { setMargins(0, dp(50), dp(4), dp(4)) })
+        }
+        monBar?.visibility = if (p == "MON") View.VISIBLE else View.GONE
+        if (p == "MON") monBar?.refresh()
+        if (p == "LENS") fillLens()
+        if (rulerBox.visibility == View.VISIBLE) fillRuler()
+        refreshParams()
+    }
+
+    private fun fillRuler() {
+        val c = engine.camCtl
+        val k = keyOf(panel ?: return)
+        if (k == null) {
+            ruler.label = { "${it.toInt()}" }
+            ruler.show(listOf(24f, 25f, 30f, 50f, 60f), store.preset.fps.toFloat())
+            autoBtn.visibility = View.GONE
+        } else {
+            ruler.label = { c.fmt(k, it) }
+            ruler.show(c.steps(k), c.current(k))
+            autoLook()
+        }
+    }
+
+    private fun autoLook() {
+        val k = keyOf(panel ?: return) ?: return
+        autoBtn.visibility = View.VISIBLE
+        val auto = engine.camCtl.isAuto(k)
+        autoBtn.text = if (auto) "자동 ✓" else "자동"
+        autoBtn.setBackgroundColor(if (auto) C.ACC else 0xCC3A3C42.toInt())
+    }
+
+    private fun rulerAuto() {
+        val k = keyOf(panel ?: return) ?: return
+        if (engine.camCtl.locked) { say("고정됨 · 렌즈 판에서 풀고 바꾸세요"); return }
+        engine.camCtl.setAuto(k); fillRuler(); refreshParams()
+    }
+
+    private fun rulerPick(v: Float) {
+        val k = keyOf(panel ?: return)
+        if (k == null) {
+            if (engine.isLive) { say("송출 중에는 FPS 를 못 바꿔요"); return }
+            store.preset.fps = v.toInt(); store.save(); engine.apply(store.preset)
+        } else {
+            if (engine.camCtl.locked) { say("고정됨 · 렌즈 판에서 풀고 바꾸세요"); return }
+            engine.camCtl.set(k, v); autoLook()
+        }
+        refreshParams()
+    }
+
+    private fun focusAuto() {
+        if (!camOk()) return
+        if (engine.camCtl.locked) { say("고정됨 · 렌즈 판에서 풀고 바꾸세요"); return }
+        engine.camCtl.setAuto(CamCtl.K.FO); say("자동 초점")
+        if (panel == "FO") fillRuler()
+        refreshParams()
+    }
+
+    /** 렌즈 판: 배율 · 카메라 바꾸기 · 손떨림 · 선명 · 고정 */
+    private fun fillLens() {
+        val c = engine.camCtl
+        lensList.removeAllViews()
+        fun item(label: String, on: Boolean, tap: () -> Unit) =
+            lensList.addView(sideItem(label, on) { tap(); fillLens(); refreshParams() }, lp(MP, WC).apply { bottomMargin = dp(4) })
+        fun free(act: () -> Unit) { if (c.locked) say("고정됨 · 풀고 바꾸세요") else act() }
+        c.lenses().forEach { z ->
+            item(if (z < 1f) "%.1f×".format(z) else "${z.toInt()}×", kotlin.math.abs(c.zoom - z) < 0.05f) { free { c.lens(z) } }
+        }
+        item("카메라\n${c.currentName()}", false) {
+            free {
+                val list = c.cameras()
+                if (list.isNotEmpty()) {
+                    val next = list[(list.indexOfFirst { it.name == c.currentName() } + 1) % list.size]
+                    c.open(next.id); say("${next.name} 카메라")
+                    h.postDelayed({ if (panel == "LENS") fillLens() }, 900)
+                }
+            }
+        }
+        item("손떨림 보정", c.stab) { free { c.stab = !c.stab; c.push() } }
+        item("선명하게", c.sharp) { free { c.sharp = !c.sharp; c.push(); if (c.sharp) say("휴대폰 덧칠(노이즈 제거·윤곽) 끔") } }
+        item("고정", c.locked) { c.locked = !c.locked; say(if (c.locked) "고정 · 실수로 안 바뀌어요" else "고정 풂") }
+    }
+
+    /** 위 줄 수치와 도구 단추 모양 (자동값이 계속 바뀌니 0.5초마다 부름) */
+    private fun refreshParams() {
+        val p = store.preset
+        val c = engine.camCtl
+        val cam = camOn
+        if (cam) c.readCaps()
+        camOnly.forEach { it.visibility = if (cam) View.VISIBLE else View.GONE }
+        fun show(chip: ParamChip, k: CamCtl.K, key: String) {
+            val can = cam && c.can(k)
+            chip.show(if (can) c.shown(k) else "—", can && c.isAuto(k), panel == key, can)
+        }
+        pLens.show(if (!cam) "USB" else "%.1f×".format(c.zoom).replace(".0×", "×"), false, panel == "LENS", cam)
+        pFps.show("${p.fps}", false, panel == "FPS")
+        show(pSh, CamCtl.K.SH, "SH"); show(pFo, CamCtl.K.FO, "FO"); show(pIso, CamCtl.K.ISO, "ISO"); show(pWb, CamCtl.K.WB, "WB")
+        frameIc.on = panel == "MON"; lensIc.on = panel == "LENS"; evIc.on = panel == "EV" || (cam && c.ev != 0)
+        focusIc.on = cam && c.diopter == null
+        zebraIc.on = mon.zebra > 0
+    }
+
     /** 소니 PDT-FP1 같은 HDMI 입력 휴대폰: 외부 카메라가 생기면 알려 줌 */
     private var hdmiCb: android.hardware.camera2.CameraManager.AvailabilityCallback? = null
     private fun watchHdmi() {
@@ -255,13 +439,11 @@ class MainActivity : AppCompatActivity(), Engine.Ui {
                 if (!seen.add(id)) return
                 val ext = runCatching { cm.getCameraCharacteristics(id).get(android.hardware.camera2.CameraCharacteristics.LENS_FACING) }.getOrNull() ==
                     android.hardware.camera2.CameraCharacteristics.LENS_FACING_EXTERNAL
-                if (ext) say("HDMI 카메라 연결됨 · 카메라 설정 > 더 보기 > 카메라")
+                if (ext) say("HDMI 카메라 연결됨 · 렌즈 > 카메라")
             }
         }
         cm.registerAvailabilityCallback(hdmiCb!!, h)
     }
-
-    private fun closeCamBar() { camBar?.visibility = View.GONE; updateSrc() }
 
     // ---------- 로고 고르기 · QR 읽기 ----------
     private val logoPicker = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.GetContent()) { uri ->
@@ -389,78 +571,56 @@ class MainActivity : AppCompatActivity(), Engine.Ui {
     // ---------- 상태 그리기 ----------
     private fun refreshStatic() {
         val p = store.preset
-        presetName.text = "${p.name} · ${p.protoLabel}"
+        liveTo.text = "${p.name} · ${p.protoLabel}"
+        badgeRes.text = p.resLabel.removeSuffix("p")
+        badgeCodec.text = if (p.codec == "H264") "H.264" else "H.265"
         updateSrc()
     }
 
     private fun updateSrc() {
         val p = store.preset
-        val enc = "${if (p.codec == "H264") "H.264" else "H.265"} ${p.resLabel}${p.fps}"
-        srcInfo.text = if (p.source == "USB") "${engine.uvcInfo.takeIf { engine.uvcOk } ?: "USB"} · $enc" else "카메라 · $enc"
-        val barOpen = camBar?.visibility == View.VISIBLE
-        if (p.source != "CAM" && barOpen) camBar?.visibility = View.GONE
-        camBtn.visibility = if (p.source == "CAM" && camBar?.visibility != View.VISIBLE && monBar?.visibility != View.VISIBLE) View.VISIBLE else View.GONE
-        updateLens()
+        if (p.source != "CAM" && panel != null && panel != "MON" && panel != "FPS") showPanel(null)
         val showWarn = p.source == "USB" && !engine.uvcOk
         warn.visibility = if (showWarn) View.VISIBLE else View.GONE
         warn.text = engine.uvcInfo
+        refreshParams()
     }
 
-    /** 렌즈 단추 줄 (휴대폰 카메라일 때만) */
-    private var lensKey = ""
-    private fun updateLens() {
-        val show = store.preset.source == "CAM" && camBar?.visibility != View.VISIBLE && monBar?.visibility != View.VISIBLE
-        if (show) engine.camCtl.readCaps()
-        val c = engine.camCtl
-        val list = if (show) c.lenses() else emptyList()
-        lensRow.visibility = if (show) View.VISIBLE else View.GONE
-        val key = "$show $list ${"%.1f".format(c.zoom)}"
-        if (!show || key == lensKey) return
-        lensKey = key; lensRow.removeAllViews()
-        fun chip(label: String, on: Boolean, tap: () -> Unit) = text(label, 12f, if (on) 0xFF15100A.toInt() else C.TXT, F.bold).apply {
-            gravity = Gravity.CENTER; minWidth = dp(34); setPadding(dp(8), dp(7), dp(8), dp(7))
-            background = round(if (on) 0xFFFFCC3D.toInt() else 0, fdp(15))
-            setOnClickListener { tap(); lensKey = ""; updateLens() }
-        }
-        list.forEach { z ->
-            val name = if (z < 1f) "%.1f".format(z) else "${z.toInt()}×"
-            lensRow.addView(chip(name, kotlin.math.abs(c.zoom - z) < 0.05f) { c.lens(z) })
-        }
-        lensRow.addView(chip("전환", false) { c.flip() })
-    }
-
+    private var ticks = 0
     private val tick = object : Runnable {
         override fun run() {
-            updateLens()
+            refreshParams()
             val live = engine.state == Engine.State.LIVE
             val mbps = engine.bitrate / 1_000_000f
-            vBr.text = if (engine.isLive) "%.1f".format(mbps) else "—"
-            val rtt = engine.rttMs()
-            vRtt.text = if (engine.isLive && rtt >= 0) "%.0f".format(rtt) else "—"
-            val lost = engine.packetsLost()
-            if (lost >= 0) { lLoss.text = "손실 (SRT)"; vLoss.text = if (engine.isLive) "$lost" else "—" }
-            else { lLoss.text = "버린 프레임"; vLoss.text = if (engine.isLive) "${engine.droppedFrames()}" else "—" }
-            vRe.text = if (engine.isLive) "${engine.reconnects}" else "—"
-            if (live) {
-                spark.max = engine.preset.bitrateK / 1000f
-                spark.push(mbps)
-                sparkNote.text = "목표 %.1f Mbps · 대기 %dKB".format(engine.target / 1_000_000f, engine.queueBytes / 1024) +
-                    if (engine.preset.proto == "SRT") " · 지연 ${engine.usedLatency}ms" else ""
+            val time = if (engine.liveSince > 0 && engine.isLive) clock((System.currentTimeMillis() - engine.liveSince) / 1000) else "00:00:00"
+            timer.text = time; liveTime.text = time
+            timer.setTextColor(if (live) C.LIVE else Color.WHITE)
+            liveBr.text = "%.2f Mb/s".format(if (engine.isLive) mbps else 0f)
+            liveNet.text = if (!engine.isLive) "" else {
+                val rtt = engine.rttMs()
+                val lost = engine.packetsLost()
+                (if (rtt >= 0) "왕복 %.0fms · ".format(rtt) else "") +
+                    (if (lost >= 0) "손실 $lost" else "버림 ${engine.droppedFrames()}") + " · 재연결 ${engine.reconnects}"
             }
-            timer.text = if (engine.liveSince > 0 && engine.isLive) clock((System.currentTimeMillis() - engine.liveSince) / 1000) else "00:00:00"
             blink = !blink
-            when (engine.state) {
-                Engine.State.LIVE -> stDot.alpha = if (blink) 1f else 0.3f
-                Engine.State.IDLE -> stDot.alpha = 1f
-                else -> stDot.alpha = if (blink) 1f else 0.2f
-            }
+            liveHead.alpha = if (engine.state == Engine.State.IDLE || blink) 1f else 0.4f
             outs()
-            if (camBar?.visibility == View.VISIBLE) camBar?.refreshChips()
-            recTxt.setTextColor(if (engine.isRecording) C.LIVE else C.SUB)
-            recTxt.text = if (engine.isRecording) "● 녹화 중" else "● 녹화"
+            if (ticks++ % 4 == 0) storage()
+            recNote.text = if (engine.isRecording) "● 녹화 중" else if (store.preset.record) "녹화 켬 · 남은 시간" else "녹화 끔 · 남은 시간"
+            recNote.setTextColor(if (engine.isRecording) C.LIVE else C.SUB)
             battery()
             h.postDelayed(this, 500)
         }
+    }
+
+    /** 남은 저장 공간으로 녹화할 수 있는 시간 */
+    private fun storage() {
+        val st = runCatching { android.os.StatFs(android.os.Environment.getExternalStorageDirectory().path) }.getOrNull() ?: return
+        val free = st.availableBytes
+        val perSec = (store.preset.bitrateK + store.preset.audioK) * 125L
+        recLeft.text = clock(free / perSec.coerceAtLeast(1))
+        freeTxt.text = "%.0fGB".format(free / 1e9)
+        freeBar.progress = (free * 100 / st.totalBytes.coerceAtLeast(1)).toInt()
     }
 
     private val fast = object : Runnable {
@@ -507,8 +667,8 @@ class MainActivity : AppCompatActivity(), Engine.Ui {
             engine.saveOff(); dim(false); say("충전 중 · 원래 화질로")
         }
         if (!engine.isLive && dimmed) dim(false)
-        tempTxt.text = "%.1f°".format(t); tempTxt.setTextColor(if (t >= 43) C.LIVE else if (t >= 40) C.WARN else C.SUB)
-        battTxt.text = if (engine.saving) "$lv% 절약" else "$lv%"; battTxt.setTextColor(if (engine.saving) C.WARN else if (lv <= 15) C.LIVE else C.SUB)
+        battTxt.text = (if (engine.saving) "절약 $lv%" else "배터리 $lv%") + " · %.0f°".format(t)
+        battTxt.setTextColor(if (t >= 43 || lv <= 15) C.LIVE else if (t >= 40 || engine.saving) C.WARN else C.TXT)
     }
 
     private var dimmed = false
@@ -528,11 +688,12 @@ class MainActivity : AppCompatActivity(), Engine.Ui {
             LiveService.start(this, store.preset.name)
             if (store.preset.dnd && !Guard.dndOn(this)) say("방해 금지 권한을 켜 주세요")
         }
+        fun look(head: String, color: Int, btn: Int, live: Boolean) { liveHead.text = "● $head"; liveHead.setTextColor(color); go.setLook(btn, live) }
         when (state) {
-            Engine.State.IDLE -> { stText.text = "대기"; stDot.background = round(C.SUB, fdp(4)); go.setLook("송출 시작", C.IDLE_BTN, false); spark.data.clear(); spark.invalidate() }
-            Engine.State.CONNECTING -> { stText.text = "연결 중"; stDot.background = round(C.WARN, fdp(4)); go.setLook("연결 중", 0xFF7A5A1C.toInt(), true) }
-            Engine.State.LIVE -> { stText.text = "송출 중"; stDot.background = round(C.LIVE, fdp(4)); go.setLook("길게 눌러 끝내기", C.LIVE, true) }
-            Engine.State.RECONNECTING -> { stText.text = "다시 연결 중"; stDot.background = round(C.WARN, fdp(4)); go.setLook("다시 연결 중", 0xFF7A5A1C.toInt(), true) }
+            Engine.State.IDLE -> look("대기", C.SUB, 0xFFE0352B.toInt(), false)
+            Engine.State.CONNECTING -> look("연결 중", C.WARN, C.WARN, true)
+            Engine.State.LIVE -> look("송출 중", C.LIVE, C.LIVE, true)
+            Engine.State.RECONNECTING -> look("다시 연결 중", C.WARN, C.WARN, true)
         }
         msg?.let { say(it) }
     }

@@ -18,41 +18,41 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 
-/** 오른쪽에서 나오는 설정 판. 닫을 때 onClose(바뀐 것 적용). */
+/** 설정 화면 (왼쪽 목록 + 오른쪽 내용, 탭 줄은 옆에 그대로). 닫을 때 onClose(바뀐 것 적용). */
 @SuppressLint("ViewConstructor")
 class SettingsSheet(c: Context, private val store: PresetStore, private val isLive: () -> Boolean,
                     private val onLiveBitrate: (Int) -> Unit, private val pickLogo: () -> Unit,
-                    private val scanQr: () -> Unit, private val checkUpdate: () -> Unit, private val onClose: () -> Unit) : FrameLayout(c) {
+                    private val scanQr: () -> Unit, private val checkUpdate: () -> Unit, private val onTab: (Int) -> Unit, private val onClose: () -> Unit) : FrameLayout(c) {
 
-    private val PW = 470
     private val body = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding(c.dp(16), c.dp(2), c.dp(16), c.dp(24)) }
     private val scroll = ScrollView(c).apply { isVerticalScrollBarEnabled = false; addView(body) }
-    private val rail = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF10141F.toInt()); setPadding(c.dp(6), c.dp(8), c.dp(6), c.dp(8)) }
-    private val title = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(c.dp(18), c.dp(14), c.dp(14), c.dp(10)) }
-    private val panel = LinearLayout(c).apply {
-        orientation = LinearLayout.VERTICAL; setBackgroundColor(C.PANEL)
-        addView(title)
-        addView(LinearLayout(c).apply { addView(rail, lp(c.dp(78), MP)); addView(scroll, lp(0, MP, 1f)) }, lp(MP, 0, 1f))
-    }
+    private val rail = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL }
+    private val heading = c.text("", 15f, C.TXT, F.bold).apply { gravity = Gravity.CENTER; setPadding(0, c.dp(14), 0, c.dp(8)) }
     private val p get() = store.preset
     private var group = 0
-    private val groups = listOf("보낼 곳", "영상", "소리", "안정", "글자", "기타")
+    private val groups = listOf("보낼 곳", "영상", "소리", "녹화", "안정", "글자", "기타")
 
     init {
-        setBackgroundColor(0x88000000.toInt())
+        setBackgroundColor(Color.BLACK)
         visibility = GONE
-        setOnClickListener { close() }
-        panel.setOnClickListener { }
-        addView(panel, LayoutParams(c.dp(PW), MP, Gravity.END))
-        title.addView(c.text("설정", 17f, C.TXT, F.bold), lp(0, WC, 1f))
-        title.addView(c.text("닫기", 14f, C.SUB, F.semi).apply { setPadding(c.dp(10), c.dp(6), 0, c.dp(6)); setOnClickListener { close() } })
+        isClickable = true
+        val left = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(0xFF17181A.toInt()) }
+        left.addView(c.text("설정", 22f, C.TXT, F.bold).apply { setPadding(c.dp(18), c.dp(14), 0, c.dp(10)) })
+        left.addView(ScrollView(c).apply { isVerticalScrollBarEnabled = false; addView(rail) }, lp(MP, 0, 1f))
+        val right = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; addView(heading, lp(MP, WC)); addView(scroll, lp(MP, 0, 1f)) }
+        addView(LinearLayout(c).apply { addView(left, lp(0, MP, 1f)); addView(right, lp(0, MP, 2f)) }, LayoutParams(MP, MP))
     }
 
-    fun open() { build(); visibility = VISIBLE; panel.translationX = context.fdp(PW); panel.animate().translationX(0f).setDuration(200).start() }
+    /** g: 보여 줄 묶음 (-1 이면 마지막에 본 것) */
+    fun open(g: Int = -1) {
+        if (g >= 0) group = g
+        build(); scroll.scrollTo(0, 0)
+        if (visibility != VISIBLE) { visibility = VISIBLE; alpha = 0f; animate().alpha(1f).setDuration(150).start() }
+    }
     fun close() {
         if (visibility != VISIBLE) return
         store.save()
-        panel.animate().translationX(context.fdp(PW)).setDuration(180).withEndAction { visibility = GONE; onClose() }.start()
+        visibility = GONE; onClose()
     }
     val isOpen get() = visibility == VISIBLE
     fun refresh() { if (isOpen) build() }
@@ -61,20 +61,21 @@ class SettingsSheet(c: Context, private val store: PresetStore, private val isLi
         rail.removeAllViews()
         groups.forEachIndexed { i, n ->
             val on = i == group
-            rail.addView(context.text(n, 13f, if (on) C.TXT else C.SUB, if (on) F.bold else F.semi).apply {
-                gravity = Gravity.CENTER; setPadding(0, context.dp(13), 0, context.dp(13))
-                background = if (on) round(0xFF2C3555.toInt(), context.fdp(10)) else null
-                setOnClickListener { if (group != i) { group = i; build(); scroll.scrollTo(0, 0) } }
-            }, lp(MP, WC).apply { bottomMargin = context.dp(3) })
+            rail.addView(context.text(n, 14f, C.TXT, if (on) F.bold else F.semi).apply {
+                setPadding(context.dp(18), context.dp(12), context.dp(10), context.dp(12))
+                if (on) setBackgroundColor(C.ACC)
+                setOnClickListener { if (group != i) { group = i; build(); scroll.scrollTo(0, 0); onTab(i) } }
+            }, lp(MP, WC))
+            rail.addView(View(context).apply { setBackgroundColor(0xFF2C2D30.toInt()) }, lp(MP, 1))
         }
     }
 
     // ---------- 화면 만들기 ----------
     private fun build() {
-        buildRail(); body.removeAllViews()
+        buildRail(); body.removeAllViews(); heading.text = groups[group]
         val live = isLive()
         if (live) note("송출 중 — 비트레이트만 바로 바뀌어요")
-        when (group) { 0 -> gDest(); 1 -> gVideo(); 2 -> gAudio(); 3 -> gSafe(); 4 -> gText(); else -> gMore() }
+        when (group) { 0 -> gDest(); 1 -> gVideo(); 2 -> gAudio(); 3 -> gRecord(); 4 -> gSafe(); 5 -> gText(); else -> gMore() }
         if (live) disableAllExceptBitrate()
     }
 
@@ -155,8 +156,18 @@ class SettingsSheet(c: Context, private val store: PresetStore, private val isLi
         seg("키우기", listOf("-6", "0", "6", "12"), listOf("-6", "0", "+6", "+12dB"), p.gainDb.toString()) { p.gainDb = it.toInt(); true }
     }
 
-    private fun gSafe() {
+    private fun gRecord() {
         switch("휴대폰에도 녹화", p.record) { p.record = it }
+        note("송출을 시작하면 함께 녹화하고, 갤러리에 저장해요")
+        row(chip("갤러리 열기", false) {
+            runCatching {
+                context.startActivity(android.content.Intent.makeMainSelectorActivity(android.content.Intent.ACTION_MAIN, android.content.Intent.CATEGORY_APP_GALLERY)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+            }.onFailure { toast("갤러리 앱을 직접 열어 주세요") }
+        }, 14)
+    }
+
+    private fun gSafe() {
         switch("끊기면 자동 다시 연결", p.reconnect) { p.reconnect = it }
         switch("송출 중 방해 금지 (전화·알림 막기)", p.dnd) { p.dnd = it }
         switch("송출 중 화면 고정 (실수로 끄기 막기)", p.pin) { p.pin = it }
@@ -220,7 +231,7 @@ class SettingsSheet(c: Context, private val store: PresetStore, private val isLi
         val unit = context.text(" Mbps", 13f, C.SUB)
         val rec = recommend()
         val recBtn = context.text("추천 ${fmt(rec)}", 12f, C.ACC, F.semi).apply {
-            background = round(0x26FF8A3D, context.fdp(7)); setPadding(context.dp(9), context.dp(5), context.dp(9), context.dp(5))
+            background = round(0x263296FA, context.fdp(7)); setPadding(context.dp(9), context.dp(5), context.dp(9), context.dp(5))
         }
         top.addView(context.text("비트레이트  ", 13f, C.SUB)); top.addView(value); top.addView(unit); top.addView(View(context), lp(0, 1, 1f)); top.addView(recBtn)
         box.addView(top)
@@ -284,10 +295,10 @@ class SettingsSheet(c: Context, private val store: PresetStore, private val isLi
         val r = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, context.dp(4), 0, context.dp(4)) }
         val res = context.text("현장 업로드를 재서 화질을 골라 드려요", 12f, C.SUB)
         val btn = context.text("업로드 재기", 12f, C.ACC, F.semi).apply {
-            background = round(0x26FF8A3D, context.fdp(7)); setPadding(context.dp(10), context.dp(6), context.dp(10), context.dp(6))
+            background = round(0x263296FA, context.fdp(7)); setPadding(context.dp(10), context.dp(6), context.dp(10), context.dp(6))
         }
         val use = context.text("적용", 12f, C.TXT, F.semi).apply {
-            background = round(0xFF2C3555.toInt(), context.fdp(7)); setPadding(context.dp(10), context.dp(6), context.dp(10), context.dp(6)); visibility = GONE
+            background = round(0xFF3296FA.toInt(), context.fdp(7)); setPadding(context.dp(10), context.dp(6), context.dp(10), context.dp(6)); visibility = GONE
         }
         btn.setOnClickListener {
             res.text = "재는 중… (약 5초)"; res.setTextColor(C.SUB); use.visibility = GONE
@@ -319,7 +330,7 @@ class SettingsSheet(c: Context, private val store: PresetStore, private val isLi
         val vmix = if (p.proto == "SRTL") "vMix: Caller · ${localIp()} · 포트 ${p.port} · 지연 ${lat}ms"
                    else "vMix: Listener · 포트 ${p.port} · 지연 ${lat}ms"
         val box = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL; background = round(0xFF0C1122.toInt(), context.fdp(9))
+            orientation = LinearLayout.VERTICAL; background = round(0xFF1C1D20.toInt(), context.fdp(9))
             setPadding(context.dp(10), context.dp(8), context.dp(10), context.dp(8))
         }
         val top = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -380,7 +391,7 @@ class SettingsSheet(c: Context, private val store: PresetStore, private val isLi
         val r = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, context.dp(4), 0, context.dp(4)) }
         val res = context.text("자동: 송출 전에 핑을 재서 정해요", 12f, C.SUB)
         val btn = context.text("지금 재기", 12f, C.ACC, F.semi).apply {
-            background = round(0x26FF8A3D, context.fdp(7)); setPadding(context.dp(10), context.dp(6), context.dp(10), context.dp(6))
+            background = round(0x263296FA, context.fdp(7)); setPadding(context.dp(10), context.dp(6), context.dp(10), context.dp(6))
         }
         btn.setOnClickListener {
             if (p.host.isBlank()) { toast("받는 PC 주소를 넣어 주세요"); return@setOnClickListener }
@@ -413,14 +424,14 @@ class SettingsSheet(c: Context, private val store: PresetStore, private val isLi
     }
 
     private fun chip(t: String, on: Boolean, click: () -> Unit) = context.text(t, 12.5f, if (on) C.TXT else C.SUB, F.semi).apply {
-        background = round(if (on) 0xFF2C3555.toInt() else C.PANEL2, context.fdp(8))
+        background = round(if (on) 0xFF3296FA.toInt() else C.PANEL2, context.fdp(8))
         setPadding(context.dp(11), context.dp(7), context.dp(11), context.dp(7))
         layoutParams = lp(WC, WC).apply { rightMargin = context.dp(6) }
         setOnClickListener { click() }
     }
 
     // ---------- 줄 모양 ----------
-    private fun row(v: View, top: Int = 6) = body.addView(v, lp(MP, WC).apply { topMargin = context.dp(top) })
+    private fun row(v: View, top: Int = 6) = body.addView(v, lp(WC, WC).apply { topMargin = context.dp(top) })
     private fun head(t: String) = body.addView(context.text(t, 12f, C.ACC, F.bold), lp(MP, WC).apply { topMargin = context.dp(20); bottomMargin = context.dp(2) })
     private fun note(t: String) = body.addView(context.text(t, 12f, C.SUB), lp(MP, WC).apply { topMargin = context.dp(6) })
     private fun toast(t: String) = Toast.makeText(context, t, Toast.LENGTH_SHORT).show()
@@ -429,16 +440,16 @@ class SettingsSheet(c: Context, private val store: PresetStore, private val isLi
         val r = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, context.dp(7), 0, context.dp(7)) }
         r.addView(context.text(label, 13f), lp(context.dp(70), WC))
         if (label.isEmpty()) r.setPadding(0, 0, 0, context.dp(7))
-        val s = LinearLayout(context).apply { background = round(0xFF0C1122.toInt(), context.fdp(9)); setPadding(context.dp(2), context.dp(2), context.dp(2), context.dp(2)) }
+        val s = LinearLayout(context).apply { background = round(0xFF1C1D20.toInt(), context.fdp(9)); setPadding(context.dp(2), context.dp(2), context.dp(2), context.dp(2)) }
         val items = mutableListOf<TextView>()
         keys.forEachIndexed { i, k ->
             val t = context.text(names[i], 12f, C.SUB, F.semi).apply {
                 gravity = Gravity.CENTER; setPadding(context.dp(4), context.dp(6), context.dp(4), context.dp(6))
                 isSingleLine = true
             }
-            fun look(on: Boolean) { t.setTextColor(if (on) C.TXT else C.SUB); t.background = if (on) round(0xFF2C3555.toInt(), context.fdp(7)) else null }
+            fun look(on: Boolean) { t.setTextColor(if (on) C.TXT else C.SUB); t.background = if (on) round(0xFF3296FA.toInt(), context.fdp(7)) else null }
             look(k == cur)
-            t.setOnClickListener { if (pick(k)) items.forEachIndexed { j, o -> o.setTextColor(if (j == i) C.TXT else C.SUB); o.background = if (j == i) round(0xFF2C3555.toInt(), context.fdp(7)) else null } }
+            t.setOnClickListener { if (pick(k)) items.forEachIndexed { j, o -> o.setTextColor(if (j == i) C.TXT else C.SUB); o.background = if (j == i) round(0xFF3296FA.toInt(), context.fdp(7)) else null } }
             items += t
             s.addView(t, lp(0, WC, 1f))
         }
@@ -451,7 +462,7 @@ class SettingsSheet(c: Context, private val store: PresetStore, private val isLi
         r.addView(context.text(label, 13f), lp(0, WC, 1f))
         val tg = View(context)
         var state = on
-        fun look() { tg.background = round(if (state) C.OK else C.IDLE_BTN, context.fdp(11)) }
+        fun look() { tg.background = round(if (state) C.ACC else C.IDLE_BTN, context.fdp(11)) }
         val knob = View(context).apply { background = round(Color.WHITE, context.fdp(8)) }
         val box = FrameLayout(context).apply { addView(tg, LayoutParams(MP, MP)); addView(knob, LayoutParams(context.dp(16), context.dp(16), Gravity.CENTER_VERTICAL)) }
         fun move() { knob.translationX = context.fdp(if (state) 19 else 3); look() }

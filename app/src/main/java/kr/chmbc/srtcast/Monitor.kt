@@ -22,7 +22,6 @@ import android.view.PixelCopy
 import android.view.Surface
 import android.view.SurfaceView
 import android.view.View
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.abs
@@ -68,7 +67,7 @@ class MonState(c: Context) {
     }
 }
 
-/** 미리 보기 위에 겹쳐 그림: 격자 · 안전선 · 비율 틀 · 얼룩무늬 · 거짓 색 · 초점 강조 · 웨이브폼 · 히스토그램 · 벡터스코프 · 수평계 */
+/** 미리 보기 위에 겹쳐 그림: 격자 · 안전선 · 비율 틀 · 제브라 · 거짓 색 · 초점 강조 · 웨이브폼 · 히스토그램 · 벡터스코프 · 수평계 */
 @SuppressLint("ViewConstructor")
 class MonView(c: Context, private val st: MonState, private val sv: SurfaceView, private val aspect: () -> Float) : View(c), SensorEventListener {
     private val AW = 384; private val AH = 216
@@ -92,6 +91,8 @@ class MonView(c: Context, private val st: MonState, private val sv: SurfaceView,
     private var t0 = 0L
     private var running = false
     private var tilt = 0f; private var flat = true
+    /** 아래 히스토그램 카드에 값 보내기 */
+    var onHist: ((IntArray) -> Unit)? = null
     private var haveMask = false
 
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = c.fdp(1f); color = 0x99FFFFFF.toInt() }
@@ -117,7 +118,7 @@ class MonView(c: Context, private val st: MonState, private val sv: SurfaceView,
     private val loop = Runnable { kick() }
     private fun kick() {
         ui.removeCallbacks(loop)
-        if (!running || !st.analyzing) return
+        if (!running || (!st.analyzing && onHist == null)) return
         if (!busy && sv.holder.surface.isValid && sv.width > 0 && width > 0) {
             busy = true; t0 = SystemClock.elapsedRealtime()
             val r = base(); val sr = Rect(r.left.toInt(), r.top.toInt(), r.right.toInt(), r.bottom.toInt())
@@ -127,7 +128,7 @@ class MonView(c: Context, private val st: MonState, private val sv: SurfaceView,
                     if (res == PixelCopy.SUCCESS) analyze()
                     busy = false
                     // 끝나자마자 다음 장면을 바로 (너무 몰아치지 않게 최소 40ms 간격)
-                    ui.postDelayed(loop, maxOf(0L, 40 - (SystemClock.elapsedRealtime() - t0)))
+                    ui.postDelayed(loop, maxOf(0L, (if (st.analyzing) 40 else 250) - (SystemClock.elapsedRealtime() - t0)))
                 }, wk)
             } catch (_: Throwable) { busy = false }
         }
@@ -142,7 +143,7 @@ class MonView(c: Context, private val st: MonState, private val sv: SurfaceView,
         val zy = if (z >= 100) 250 else z * 255 / 100
         val fc = st.fcolor > 0
         val needMask = z > 0 || fc || st.peak > 0
-        val wv = st.wave; val wantHist = st.hist > 0; val vc = st.vec > 0
+        val wv = st.wave; val wantHist = st.hist > 0 || onHist != null; val vc = st.vec > 0
         if (wantHist) java.util.Arrays.fill(hist, 0)
         if (wv > 0) java.util.Arrays.fill(waveCnt, 0)
         if (vc) java.util.Arrays.fill(vecCnt, 0)
@@ -204,6 +205,7 @@ class MonView(c: Context, private val st: MonState, private val sv: SurfaceView,
             }
             vecBmp.setPixels(vecPx, 0, 64, 0, 0, 64, 64)
         }
+        onHist?.let { f -> val copy = hist.copyOf(); ui.post { f(copy) } }
         postInvalidate()
     }
 
@@ -315,7 +317,7 @@ class MonView(c: Context, private val st: MonState, private val sv: SurfaceView,
         val d = context.fdp(1f)
         val names = listOf("Black" to 0xFF7A32B8.toInt(), "Dark" to 0xFF2255D8.toInt(), "Mid" to 0xFF2FB36A.toInt(), "Skin" to 0xFFE88AA8.toInt(), "Bright" to 0xFFF2D13A.toInt(), "Clip" to 0xFFE03030.toInt())
         val w = d * 40; val total = w * names.size
-        var x = r.centerX() - total / 2; val y = r.top + d * 10
+        var x = r.centerX() - total / 2; val y = r.top + d * 58
         fill.color = 0xAA000000.toInt(); cv.drawRoundRect(x - d * 6, y - d * 5, x + total + d * 6, y + d * 28, d * 8, d * 8, fill)
         txt.textAlign = Paint.Align.CENTER; txt.color = 0xFFFFFFFF.toInt()
         for ((n, col) in names) {
@@ -325,7 +327,7 @@ class MonView(c: Context, private val st: MonState, private val sv: SurfaceView,
     }
 
     private fun scopes(cv: Canvas, d: Float) {
-        var x = d * 14; val y = d * 50
+        var x = d * 14; val y = d * 58
         fun panel(w: Float, h: Float, draw: (RectF) -> Unit) {
             box.set(x, y, x + w, y + h)
             fill.style = Paint.Style.FILL; fill.color = 0xB0000000.toInt(); cv.drawRoundRect(box, d * 8, d * 8, fill)
@@ -374,17 +376,17 @@ class MonView(c: Context, private val st: MonState, private val sv: SurfaceView,
     fun release() { th.quitSafely() }
 }
 
-/** 아래에서 올라오는 모니터 단추 줄 */
+/** 오른쪽에 뜨는 모니터 도구 판 (두 줄) */
 @SuppressLint("ViewConstructor")
 class MonBar(c: Context, private val st: MonState, private val onZoom: (Int) -> Unit, private val onClose: () -> Unit) : LinearLayout(c) {
-    private val row = LinearLayout(c).apply { gravity = Gravity.CENTER_VERTICAL }
+    private val row = android.widget.GridLayout(c).apply { columnCount = 2 }
     private val items = ArrayList<Pair<TextView, () -> Boolean>>()
     private val values = ArrayList<() -> String?>()
 
     init {
-        orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-        background = round(0xE6141A2C.toInt(), c.fdp(14))
-        setPadding(c.dp(8), c.dp(6), c.dp(4), c.dp(6))
+        orientation = VERTICAL
+        background = round(0xF517181A.toInt(), c.fdp(12))
+        setPadding(c.dp(5), c.dp(5), c.dp(3), c.dp(1))
         isClickable = true
         add("Grid", { st.grid = (st.grid + 1) % 3; st.save() }) { if (st.grid == 0) null else listOf("", "Thirds", "Dense")[st.grid] }
         add("Center", { st.center = 1 - st.center; st.save() }) { if (st.center == 0) null else "켬" }
@@ -402,22 +404,24 @@ class MonBar(c: Context, private val st: MonState, private val onZoom: (Int) -> 
         add("Mirror", { st.mirror = 1 - st.mirror; st.save(); onZoom(st.zoom) }) { if (st.mirror == 0) null else "켬" }
         add("Flip", { st.flip = 1 - st.flip; st.save(); onZoom(st.zoom) }) { if (st.flip == 0) null else "켬" }
         add("Magnify", { st.zoom = if (st.zoom >= 3) 1 else st.zoom + 1; onZoom(st.zoom); st.onChange() }) { if (st.zoom == 1) null else "${st.zoom}×" }
-        val sc = HorizontalScrollView(c).apply { isHorizontalScrollBarEnabled = false; addView(row) }
-        addView(sc, LayoutParams(0, WC, 1f))
-        addView(c.text("All Off", 12.5f, C.SUB, F.semi).apply {
-            setPadding(c.dp(10), c.dp(10), c.dp(8), c.dp(10)); setOnClickListener { st.allOff(); onZoom(1); refresh() }
-        })
-        addView(c.text("Close", 12.5f, C.TXT, F.semi).apply { setPadding(c.dp(8), c.dp(10), c.dp(10), c.dp(10)); setOnClickListener { onClose() } })
+        val sc = android.widget.ScrollView(c).apply { isVerticalScrollBarEnabled = false; addView(row) }
+        addView(sc, LayoutParams(MP, 0, 1f))
+        val foot = LinearLayout(c)
+        foot.addView(c.text("All Off", 11.5f, C.SUB, F.semi).apply {
+            gravity = Gravity.CENTER; setPadding(0, c.dp(7), 0, c.dp(7)); setOnClickListener { st.allOff(); onZoom(1); refresh() }
+        }, lp(0, WC, 1f))
+        foot.addView(c.text("Close", 11.5f, C.TXT, F.semi).apply { gravity = Gravity.CENTER; setPadding(0, c.dp(7), 0, c.dp(7)); setOnClickListener { onClose() } }, lp(0, WC, 1f))
+        addView(foot, LayoutParams(MP, WC))
         refresh()
     }
 
     private fun add(name: String, act: () -> Unit, value: () -> String?) {
         val t = context.text(name, 12.5f, C.TXT, F.semi).apply {
-            gravity = Gravity.CENTER; isSingleLine = true; setPadding(context.dp(13), context.dp(10), context.dp(13), context.dp(10))
+            gravity = Gravity.CENTER; textSize = 10.5f; maxLines = 2; setPadding(context.dp(2), 0, context.dp(2), 0)
             setOnClickListener { act(); refresh() }
             tag = name
         }
-        row.addView(t, lp(WC, WC).apply { rightMargin = context.dp(6) })
+        row.addView(t, android.widget.GridLayout.LayoutParams().apply { width = context.dp(83); height = context.dp(33); setGravity(Gravity.TOP); rightMargin = context.dp(3); bottomMargin = context.dp(3) })
         items.add(t to { value() != null })
         values.add(value)
     }
@@ -425,8 +429,8 @@ class MonBar(c: Context, private val st: MonState, private val onZoom: (Int) -> 
         items.forEachIndexed { i, (t, _) ->
             val v = values[i]()
             val name = t.tag as String
-            t.text = if (v == null || v == "켬") name else "$name $v"
-            t.background = round(if (v != null) 0xFF2F6BFF.toInt() else 0x14FFFFFF, context.fdp(10))
+            t.text = if (v == null || v == "켬") name else "$name\n$v"
+            t.background = round(if (v != null) C.ACC else 0x22FFFFFF, context.fdp(10))
             t.setTextColor(if (v != null) Color.WHITE else C.TXT)
         }
     }
